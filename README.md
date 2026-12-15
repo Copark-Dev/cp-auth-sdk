@@ -75,82 +75,26 @@ if (info.isInApp) {
 }
 ```
 
-Override copy / theming via the `copy` prop or fork the component — it's ~100 lines.
+Override copy / theming via the `copy` prop.
 
 ## Use — React Native / Expo
 
 The core client works in RN with two adjustments: a storage adapter (because `localStorage` doesn't exist) and skipping the in-app-browser code path (native apps use `SFSafariViewController` / `Chrome Custom Tabs`, which Google's OAuth policy already allows).
 
-### 1. AsyncStorage adapter
+### 1. Storage adapter
 
-```ts
-// auth-storage.ts
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { TokenStorage } from "@cp-platform/auth-sdk";
-
-// TokenStorage is synchronous, so we hydrate the AsyncStorage values into
-// an in-memory cache at app boot, then mirror writes through to disk.
-const cache: Record<string, string | null> = {
-  access: null,
-  refresh: null,
-  expiresAt: null,
-};
-
-const K = {
-  access: "cp_auth_access_token",
-  refresh: "cp_auth_refresh_token",
-  expiresAt: "cp_auth_token_expires_at",
-};
-
-export async function hydrate() {
-  const [a, r, e] = await AsyncStorage.multiGet([
-    K.access,
-    K.refresh,
-    K.expiresAt,
-  ]);
-  cache.access = a[1];
-  cache.refresh = r[1];
-  cache.expiresAt = e[1];
-}
-
-export const storage: TokenStorage = {
-  getAccess: () => cache.access,
-  getRefresh: () => cache.refresh,
-  getExpiresAt: () => (cache.expiresAt ? parseInt(cache.expiresAt, 10) : null),
-  set: (access, refresh, expiresIn) => {
-    const exp = String(Date.now() + expiresIn * 1000);
-    cache.access = access;
-    if (refresh) cache.refresh = refresh;
-    cache.expiresAt = exp;
-    AsyncStorage.multiSet([
-      [K.access, access],
-      ...(refresh ? [[K.refresh, refresh] as [string, string]] : []),
-      [K.expiresAt, exp],
-    ]);
-  },
-  clear: () => {
-    cache.access = null;
-    cache.refresh = null;
-    cache.expiresAt = null;
-    AsyncStorage.multiRemove([K.access, K.refresh, K.expiresAt]);
-  },
-};
-```
-
-For higher security (touch ID gated key, etc.) swap `AsyncStorage` for `expo-secure-store` / `react-native-keychain` — same shape.
+`TokenStorage` is synchronous (`getAccess`, `getRefresh`, `getExpiresAt`, `set(access, refresh, expiresIn)`, `clear`). Hydrate `AsyncStorage` (or `expo-secure-store` / `react-native-keychain` for stronger security) into an in-memory cache once at app boot, serve reads from the cache, and mirror writes through to disk.
 
 ### 2. Construct the client with your adapter
 
 ```ts
-// App.tsx
 import { CpAuthClient } from "@cp-platform/auth-sdk";
-import { storage, hydrate } from "./auth-storage";
 
-await hydrate(); // call once at boot, before any auth call
+await hydrate(); // your adapter's boot-time load, before any auth call
 
 export const auth = new CpAuthClient({
   authUrl: "https://auth.cp-platform.com",
-  productOrigin: "com.yourproduct.app://", // deep link scheme — used as OAuth redirect target
+  productOrigin: "com.yourproduct.app://", // deep link scheme — OAuth redirect target
   storage,
 });
 ```
