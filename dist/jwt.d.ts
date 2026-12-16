@@ -1,14 +1,14 @@
 import { type JWTPayload } from "jose";
 export type CpJwtVerifyOptions = {
-    /** Defaults to the cp-platform Supabase project's auth issuer. */
+    /** Defaults to the production cp-auth issuer. */
     issuer?: string;
-    /** Defaults to the cp-platform Supabase project's JWKS endpoint. */
+    /** Defaults to the production cp-auth JWKS endpoint. */
     jwksUrl?: string;
     /** Defaults to "authenticated". */
     audience?: string;
 };
 export type CpVerifiedToken = {
-    /** auth.users.id on the cp-platform Supabase project. */
+    /** The user's stable cp-auth identifier. */
     cpUserId: string;
     email: string | null;
     phone: string | null;

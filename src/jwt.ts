@@ -2,27 +2,26 @@
 // (Next.js middleware, Express routes, ...) to verify cp-auth-issued
 // access_tokens before honoring API calls.
 //
-// Tokens are Supabase ES256 JWTs signed by the cp-platform Supabase
-// project. We verify via the project's JWKS endpoint.
+// cp-auth issues ES256 session JWTs and publishes the verification keys via JWKS.
 
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 
-const DEFAULT_ISSUER = "https://oefybpntdguqyjrhurng.supabase.co/auth/v1";
+const DEFAULT_ISSUER = "https://auth.cp-platform.com";
 const DEFAULT_JWKS_URL =
-  "https://oefybpntdguqyjrhurng.supabase.co/auth/v1/.well-known/jwks.json";
+  "https://auth.cp-platform.com/.well-known/jwks.json";
 const DEFAULT_AUDIENCE = "authenticated";
 
 export type CpJwtVerifyOptions = {
-  /** Defaults to the cp-platform Supabase project's auth issuer. */
+  /** Defaults to the production cp-auth issuer. */
   issuer?: string;
-  /** Defaults to the cp-platform Supabase project's JWKS endpoint. */
+  /** Defaults to the production cp-auth JWKS endpoint. */
   jwksUrl?: string;
   /** Defaults to "authenticated". */
   audience?: string;
 };
 
 export type CpVerifiedToken = {
-  /** auth.users.id on the cp-platform Supabase project. */
+  /** The user's stable cp-auth identifier. */
   cpUserId: string;
   email: string | null;
   phone: string | null;
@@ -34,9 +33,10 @@ let cachedKey: string | null = null;
 
 function getVerifier(jwksUrl: string) {
   if (cachedKey === jwksUrl && cachedVerifier) return cachedVerifier;
+  const verifier = createRemoteJWKSet(new URL(jwksUrl));
   cachedKey = jwksUrl;
-  cachedVerifier = createRemoteJWKSet(new URL(jwksUrl));
-  return cachedVerifier;
+  cachedVerifier = verifier;
+  return verifier;
 }
 
 /**

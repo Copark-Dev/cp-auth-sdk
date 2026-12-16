@@ -2,20 +2,20 @@
 // (Next.js middleware, Express routes, ...) to verify cp-auth-issued
 // access_tokens before honoring API calls.
 //
-// Tokens are Supabase ES256 JWTs signed by the cp-platform Supabase
-// project. We verify via the project's JWKS endpoint.
+// cp-auth issues ES256 session JWTs and publishes the verification keys via JWKS.
 import { createRemoteJWKSet, jwtVerify } from "jose";
-const DEFAULT_ISSUER = "https://oefybpntdguqyjrhurng.supabase.co/auth/v1";
-const DEFAULT_JWKS_URL = "https://oefybpntdguqyjrhurng.supabase.co/auth/v1/.well-known/jwks.json";
+const DEFAULT_ISSUER = "https://auth.cp-platform.com";
+const DEFAULT_JWKS_URL = "https://auth.cp-platform.com/.well-known/jwks.json";
 const DEFAULT_AUDIENCE = "authenticated";
 let cachedVerifier = null;
 let cachedKey = null;
 function getVerifier(jwksUrl) {
     if (cachedKey === jwksUrl && cachedVerifier)
         return cachedVerifier;
+    const verifier = createRemoteJWKSet(new URL(jwksUrl));
     cachedKey = jwksUrl;
-    cachedVerifier = createRemoteJWKSet(new URL(jwksUrl));
-    return cachedVerifier;
+    cachedVerifier = verifier;
+    return verifier;
 }
 /**
  * Verify a cp-auth access token. Throws on tamper / expiry / wrong issuer.

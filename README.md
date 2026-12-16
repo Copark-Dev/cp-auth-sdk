@@ -10,7 +10,7 @@ Wraps cp-auth's REST API, handles in-app browser OAuth gating (Threads / Instagr
 
 External products want their own UI, brand, and DB but a **single user pool** with cp-platform. So:
 
-- **Identity (auth.users)** lives in the cp-platform Supabase project.
+- **Identity** is managed by CP Auth.
 - **Business data** stays in the product's own database, unchanged.
 - A small mapping column (`cp_user_id`) on the product's `profiles` ties the two together.
 
@@ -130,7 +130,7 @@ const { cpUserId, email } = await verifyCpJwt(bearerToken);
 // SELECT id FROM profiles WHERE cp_user_id = $1
 ```
 
-Defaults point at the production cp-platform Supabase JWKS endpoint — no config needed for normal use. Override `jwksUrl` / `issuer` for staging / local supabase.
+JWT verification defaults to the production CP Auth issuer and JWKS. Override `jwksUrl` and `issuer` for another CP Auth environment.
 
 ---
 
