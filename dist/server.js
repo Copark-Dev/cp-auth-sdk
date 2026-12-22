@@ -2,13 +2,14 @@
 // Fastify / etc.). Wraps cp-auth's REST API so individual products don't
 // have to maintain their own httpx/fetch wrappers around the same endpoints.
 //
-// Pair with /jwt for token verification — typical flow:
-//   1. Frontend redirects user to Google → callback hits your /oauth/callback
-//   2. exchangeOAuthCode(code, codeVerifier) → cp-platform tokens
-//   3. getCpUserInfo(accessToken) → email / phone / cp_user_id
-//   4. Your DB: getOrCreateLocalUser by cp_user_id mapping
-//   5. Optionally mint your own session JWT, or just hand the cp access
-//      token to the frontend and call verifyCpJwt() on subsequent requests.
+// Typical flow:
+//   1. Your callback route receives `code` from cp-auth's hosted login
+//   2. Exchange it at `/oauth/token` (any OAuth library) → access token
+//   3. getUserInfo(accessToken) → sub / email / phone
+//   4. Your DB: find or create the local user by its cp_user_id mapping
+//   5. Mint your own session.
+// Products that use CpAuthClient sessions verify them with /jwt instead.
+import { CpAuthHttp, resolveFetch, trimTrailingSlash } from "./http.js";
 const DEFAULT_AUTH_URL = "https://auth.cp-platform.com";
 export class CpServerApiError extends Error {
     status;
@@ -20,75 +21,47 @@ export class CpServerApiError extends Error {
     }
 }
 export class CpServerClient {
-    authUrl;
-    fetchImpl;
+    http;
     constructor(config = {}) {
-        this.authUrl = (config.authUrl ?? DEFAULT_AUTH_URL).replace(/\/$/, "");
-        this.fetchImpl = config.fetch ?? globalThis.fetch;
-        if (!this.fetchImpl) {
-            throw new Error("CpServerClient: global fetch is unavailable. Provide one via config.fetch.");
-        }
+        this.http = new CpAuthHttp(trimTrailingSlash(config.authUrl ?? DEFAULT_AUTH_URL), resolveFetch(config.fetch, "CpServerClient"), (status, detail) => new CpServerApiError(status, detail));
     }
     /**
      * Exchange the `code` returned by cp-auth's OAuth callback for a token
      * set. For provider=google / kakao the cp-auth server handled PKCE
      * internally — pass codeVerifier only for email/magic-link flows where
      * the SDK generated it in-browser.
+     *
+     * @deprecated cp-auth no longer serves `/auth/oauth/exchange`; every call
+     * rejects with 404. Exchange codes at `/oauth/token` instead — see
+     * "Social login" in the README.
      */
     async exchangeOAuthCode(code, codeVerifier) {
-        return this.post("/auth/oauth/exchange", {
+        return this.http.post("/auth/oauth/exchange", {
             code,
             ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
         });
     }
-    /** Refresh a cp-auth token set using the refresh token. */
+    /**
+     * Refresh a cp-auth session (login / signup / email verification). Refresh
+     * tokens issued by `/oauth/token` are renewed at that endpoint instead.
+     */
     async refreshToken(refreshToken) {
-        return this.post("/auth/refresh", {
+        return this.http.post("/auth/refresh", {
             refresh_token: refreshToken,
         });
     }
     /**
-     * Fetch the user info associated with a cp-auth access token. Backends
+     * Fetch the user info associated with an access token from `/oauth/token`
+     * (session tokens are rejected — verify those with verifyCpJwt). Backends
      * usually call this once on first sight of a new cp_user_id to populate
      * their own user row.
      */
     async getUserInfo(accessToken) {
-        const r = await this.fetchImpl(`${this.authUrl}/oauth/userinfo`, {
-            headers: { Authorization: `Bearer ${accessToken}` },
-        });
-        if (!r.ok)
-            throw await this.toError(r);
-        return (await r.json());
+        return this.http.getAuthorized("/oauth/userinfo", accessToken);
     }
     /** Revoke a session globally. Best-effort — failures are not catastrophic. */
     async logout(accessToken) {
-        await this.fetchImpl(`${this.authUrl}/auth/logout`, {
-            method: "POST",
-            headers: { Authorization: `Bearer ${accessToken}` },
-        }).catch(() => undefined);
-    }
-    // ─── Internals ─────────────────────────────────────────────────────
-    async post(path, body) {
-        const r = await this.fetchImpl(`${this.authUrl}${path}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-        });
-        if (!r.ok)
-            throw await this.toError(r);
-        return (await r.json());
-    }
-    async toError(r) {
-        let detail = r.statusText;
-        try {
-            const j = (await r.json());
-            if (typeof j.detail === "string")
-                detail = j.detail;
-        }
-        catch {
-            /* ignore non-JSON bodies */
-        }
-        return new CpServerApiError(r.status, detail);
+        await this.http.logout(accessToken).catch(() => undefined);
     }
 }
 //# sourceMappingURL=server.js.map

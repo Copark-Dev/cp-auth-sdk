@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CpIdentityApiError, CpIdentityClient, runIdentityVerification } from "../dist/identity.js";
-import { json, recordingFetch, stubGlobals } from "./helpers.mjs";
+import { hangingFetch, json, recordingFetch, settle, stubGlobals } from "./helpers.mjs";
 
 const PAY_URL = "https://pay.example.test";
 const SCRIPT_URL = "https://cdn.example.test/identity-sdk.js";
@@ -22,7 +22,7 @@ function fakeDocument() {
   class FakeScript {
     listeners = { load: [], error: [] };
     addEventListener(type, fn) { this.listeners[type].push(fn); }
-    remove() { scripts.splice(scripts.indexOf(this), 1); }
+    remove() { if (scripts.includes(this)) scripts.splice(scripts.indexOf(this), 1); }
     fire(type) {
       this[`on${type}`]?.();
       for (const fn of this.listeners[type].splice(0)) fn();
@@ -117,4 +117,59 @@ test("runIdentityVerification redirects for the sandbox and refuses unknown prov
   );
   assert.deepEqual(visited, ["https://product.example.test/return"]);
   await assert.rejects(runIdentityVerification({ provider: "toss_cert", sdk: null, authUrl: null }), /unsupported identity provider/);
+});
+
+test("hanging requests time out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const identity = new CpIdentityClient({ apiKey: "test-key", payUrl: PAY_URL, fetch: hangingFetch().impl });
+  const pending = identity.getAvailability();
+  await settle();
+  t.mock.timers.tick(30_000);
+  await assert.rejects(pending, { name: "TimeoutError" });
+});
+
+test("two clicks before the SDK has loaded both resolve", { timeout: 2_000 }, async (t) => {
+  const document = fakeDocument();
+  const window = {};
+  stubGlobals(t, { window, document });
+  const both = Promise.all([runIdentityVerification(PORTONE_START), runIdentityVerification(PORTONE_START)]);
+  assert.equal(document.scripts.length, 1);
+  window.PortOne = { requestIdentityVerification: async () => ({}) };
+  document.scripts[0].fire("load");
+  assert.deepEqual(await both, [{ completed: true }, { completed: true }]);
+});
+
+test("a failed SDK load can be retried", { timeout: 2_000 }, async (t) => {
+  const document = fakeDocument();
+  const window = {};
+  stubGlobals(t, { window, document });
+  const failed = runIdentityVerification(PORTONE_START);
+  document.scripts[0].fire("error");
+  await assert.rejects(failed, /failed to load/);
+  assert.equal(document.scripts.length, 0);
+  const retried = runIdentityVerification(PORTONE_START);
+  window.PortOne = { requestIdentityVerification: async () => ({}) };
+  document.scripts[0].fire("load");
+  assert.deepEqual(await retried, { completed: true });
+});
+
+test("a script tag that never settles rejects instead of hanging", { timeout: 2_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const document = fakeDocument();
+  stubGlobals(t, { window: {}, document });
+  document.head.appendChild(Object.assign(document.createElement("script"), { src: SCRIPT_URL }));
+  const pending = runIdentityVerification(PORTONE_START);
+  t.mock.timers.tick(30_000);
+  await assert.rejects(pending, /failed to load/);
+});
+
+test("runIdentityVerification never navigates to a script URL", async (t) => {
+  const visited = [];
+  stubGlobals(t, { window: { location: { assign: (url) => visited.push(url) } }, document: fakeDocument() });
+  for (const authUrl of ["javascript:alert(1)", " JavaScript:alert(1)", "java\nscript:alert(1)", "data:text/html,x"]) {
+    await assert.rejects(runIdentityVerification({ provider: "sandbox", sdk: null, authUrl }), /unsafe authUrl/);
+  }
+  assert.deepEqual(visited, []);
+  await runIdentityVerification({ provider: "sandbox", sdk: null, authUrl: "com.example.app://return" });
+  assert.deepEqual(visited, ["com.example.app://return"]);
 });

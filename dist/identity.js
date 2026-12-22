@@ -18,6 +18,7 @@
 //     checks, never send it to the client.
 //   - In production, reject results where `sandbox` is true or `mode` is
 //     "test" — test mode always succeeds with deterministic fake identities.
+import { resolveFetch, trimTrailingSlash, withTimeout } from "./http.js";
 const DEFAULT_PAY_URL = "https://pay.cp-platform.com";
 export class CpIdentityApiError extends Error {
     status;
@@ -38,11 +39,8 @@ export class CpIdentityClient {
         if (!config.apiKey)
             throw new Error("CpIdentityClient: apiKey is required");
         this.apiKey = config.apiKey;
-        this.payUrl = (config.payUrl ?? DEFAULT_PAY_URL).replace(/\/$/, "");
-        this.fetchImpl = config.fetch ?? globalThis.fetch;
-        if (!this.fetchImpl) {
-            throw new Error("CpIdentityClient: global fetch is unavailable. Provide one via config.fetch.");
-        }
+        this.payUrl = trimTrailingSlash(config.payUrl ?? DEFAULT_PAY_URL);
+        this.fetchImpl = resolveFetch(config.fetch, "CpIdentityClient");
     }
     /**
      * Can this key complete a verification right now? Creates nothing. Use it to
@@ -60,52 +58,72 @@ export class CpIdentityClient {
     getVerification(verificationId) {
         return this.request("GET", `/identity/verifications/${encodeURIComponent(verificationId)}`);
     }
-    async request(method, path, body) {
-        const r = await this.fetchImpl(`${this.payUrl}${path}`, {
-            method,
-            headers: {
-                "X-API-Key": this.apiKey,
-                ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-            },
-            ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    request(method, path, body) {
+        // Called unbound: edge runtimes reject fetch with a foreign `this`.
+        const { fetchImpl } = this;
+        return withTimeout(async (signal) => {
+            const r = await fetchImpl(`${this.payUrl}${path}`, {
+                method,
+                headers: {
+                    "X-API-Key": this.apiKey,
+                    ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+                },
+                ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+                signal,
+            });
+            if (!r.ok)
+                throw await toIdentityError(r);
+            return (await r.json());
         });
-        if (!r.ok) {
-            let code = "HTTP_ERROR";
-            let message = r.statusText;
-            try {
-                const j = (await r.json());
-                const d = j.detail;
-                if (d && typeof d === "object") {
-                    const o = d;
-                    if (typeof o.code === "string")
-                        code = o.code;
-                    if (typeof o.message === "string")
-                        message = o.message;
-                }
-                else if (typeof d === "string") {
-                    message = d;
-                }
-            }
-            catch {
-                /* non-JSON body */
-            }
-            throw new CpIdentityApiError(r.status, code, message);
-        }
-        return (await r.json());
     }
 }
+async function toIdentityError(r) {
+    let code = "HTTP_ERROR";
+    let message = r.statusText;
+    try {
+        const { detail } = (await r.json());
+        if (typeof detail === "string") {
+            message = detail;
+        }
+        else if (detail && typeof detail === "object") {
+            const d = detail;
+            if (typeof d.code === "string")
+                code = d.code;
+            if (typeof d.message === "string")
+                message = d.message;
+        }
+    }
+    catch {
+        /* non-JSON body */
+    }
+    return new CpIdentityApiError(r.status, code, message);
+}
+const SCRIPT_TIMEOUT_MS = 30_000;
+const UNSAFE_PROTOCOLS = ["javascript:", "data:", "vbscript:"];
+const getPortOne = () => window.PortOne;
+/** Safe to call while the same script is still loading; a failure can be retried. */
 function loadScript(src) {
     const existing = document.querySelector(`script[src="${src}"]`);
-    if (existing && window.PortOne)
+    if (existing && getPortOne())
         return Promise.resolve();
     return new Promise((resolve, reject) => {
         const s = existing ?? document.createElement("script");
+        const fail = () => {
+            clearTimeout(timer);
+            s.remove(); // a dead tag would swallow the next attempt
+            reject(new Error(`failed to load ${src}`));
+        };
+        const timer = setTimeout(fail, SCRIPT_TIMEOUT_MS);
+        s.addEventListener("load", () => {
+            clearTimeout(timer);
+            resolve();
+        });
+        s.addEventListener("error", fail);
+        if (existing)
+            return;
         s.src = src;
         s.async = true;
-        s.onload = () => resolve();
-        s.onerror = () => reject(new Error(`failed to load ${src}`));
-        if (!existing)
-            document.head.appendChild(s);
+        document.head.appendChild(s);
     });
 }
 /**
@@ -119,7 +137,7 @@ export async function runIdentityVerification(start) {
     }
     if (start.provider === "portone" && start.sdk?.params) {
         await loadScript(start.sdk.scriptUrl);
-        const portone = window.PortOne;
+        const portone = getPortOne();
         if (!portone)
             throw new Error("PortOne SDK did not load");
         const res = await portone.requestIdentityVerification(start.sdk.params);
@@ -130,6 +148,9 @@ export async function runIdentityVerification(start) {
         return { completed: true };
     }
     if (start.authUrl) {
+        const { protocol } = new URL(start.authUrl, window.location.href);
+        if (UNSAFE_PROTOCOLS.includes(protocol))
+            throw new Error("unsafe authUrl");
         window.location.assign(start.authUrl);
         return { completed: false, redirected: true };
     }

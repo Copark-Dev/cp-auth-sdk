@@ -12,7 +12,7 @@ export interface CpTokenSet {
     expires_in: number;
 }
 export interface CpUserInfo {
-    /** auth.users.id on the cp-platform Supabase project. */
+    /** The user's stable cp-auth identifier. */
     sub: string;
     email: string | null;
     phone: string | null;
@@ -29,27 +29,32 @@ export declare class CpServerApiError extends Error {
     constructor(status: number, detail: string);
 }
 export declare class CpServerClient {
-    private readonly authUrl;
-    private readonly fetchImpl;
+    private readonly http;
     constructor(config?: CpServerConfig);
     /**
      * Exchange the `code` returned by cp-auth's OAuth callback for a token
      * set. For provider=google / kakao the cp-auth server handled PKCE
      * internally — pass codeVerifier only for email/magic-link flows where
      * the SDK generated it in-browser.
+     *
+     * @deprecated cp-auth no longer serves `/auth/oauth/exchange`; every call
+     * rejects with 404. Exchange codes at `/oauth/token` instead — see
+     * "Social login" in the README.
      */
     exchangeOAuthCode(code: string, codeVerifier?: string): Promise<CpTokenSet>;
-    /** Refresh a cp-auth token set using the refresh token. */
+    /**
+     * Refresh a cp-auth session (login / signup / email verification). Refresh
+     * tokens issued by `/oauth/token` are renewed at that endpoint instead.
+     */
     refreshToken(refreshToken: string): Promise<CpTokenSet>;
     /**
-     * Fetch the user info associated with a cp-auth access token. Backends
+     * Fetch the user info associated with an access token from `/oauth/token`
+     * (session tokens are rejected — verify those with verifyCpJwt). Backends
      * usually call this once on first sight of a new cp_user_id to populate
      * their own user row.
      */
     getUserInfo(accessToken: string): Promise<CpUserInfo>;
     /** Revoke a session globally. Best-effort — failures are not catastrophic. */
     logout(accessToken: string): Promise<void>;
-    private post;
-    private toError;
 }
 //# sourceMappingURL=server.d.ts.map

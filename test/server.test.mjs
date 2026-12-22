@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CpServerApiError, CpServerClient } from "../dist/server.js";
-import { AUTH_URL, TOKENS, json, recordingFetch, stubGlobals } from "./helpers.mjs";
+import { AUTH_URL, TOKENS, hangingFetch, json, recordingFetch, settle, stubGlobals } from "./helpers.mjs";
 
 function setup(handler) {
   const { impl, calls } = recordingFetch(handler);
@@ -58,4 +58,32 @@ test("logout is best effort", async () => {
     [`${AUTH_URL}/auth/logout`, "POST", { Authorization: "Bearer access" }]);
   const offline = setup(() => { throw new TypeError("fetch failed"); });
   assert.equal(await offline.cp.logout("access"), undefined);
+});
+
+test("calls fetch unbound, as edge runtimes require", async (t) => {
+  stubGlobals(t, {
+    fetch: async function () {
+      if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+      return json(TOKENS);
+    },
+  });
+  assert.deepEqual(await new CpServerClient({ authUrl: AUTH_URL }).refreshToken("r"), TOKENS);
+});
+
+test("hanging requests time out; logout stays best effort", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cp = new CpServerClient({ authUrl: AUTH_URL, fetch: hangingFetch().impl });
+  const refresh = cp.refreshToken("r");
+  const userInfo = cp.getUserInfo("a");
+  const logout = cp.logout("a");
+  await settle();
+  t.mock.timers.tick(30_000);
+  await assert.rejects(refresh, { name: "TimeoutError" });
+  await assert.rejects(userInfo, { name: "TimeoutError" });
+  assert.equal(await logout, undefined);
+});
+
+test("structured server errors keep their message", async () => {
+  const { cp } = setup(() => json({ detail: { code: "X", message: "structured" } }, 403));
+  await assert.rejects(cp.refreshToken("r"), { status: 403, detail: "structured" });
 });
