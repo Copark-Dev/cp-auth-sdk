@@ -28,15 +28,17 @@ export type CpVerifiedToken = {
   payload: JWTPayload;
 };
 
-let cachedVerifier: ReturnType<typeof createRemoteJWKSet> | null = null;
-let cachedKey: string | null = null;
+// One key set per URL: each keeps its own cache and refetch cooldown, so a
+// process that serves two environments does not refetch on every switch.
+const keySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
-function getVerifier(jwksUrl: string) {
-  if (cachedKey === jwksUrl && cachedVerifier) return cachedVerifier;
-  const verifier = createRemoteJWKSet(new URL(jwksUrl));
-  cachedKey = jwksUrl;
-  cachedVerifier = verifier;
-  return verifier;
+function getKeySet(jwksUrl: string) {
+  let keySet = keySets.get(jwksUrl);
+  if (!keySet) {
+    keySet = createRemoteJWKSet(new URL(jwksUrl));
+    keySets.set(jwksUrl, keySet);
+  }
+  return keySet;
 }
 
 /**
@@ -53,11 +55,12 @@ export async function verifyCpJwt(
   const issuer = opts.issuer ?? DEFAULT_ISSUER;
   const audience = opts.audience ?? DEFAULT_AUDIENCE;
 
-  const verifier = getVerifier(jwksUrl);
-  const { payload } = await jwtVerify(token, verifier, {
+  const { payload } = await jwtVerify(token, getKeySet(jwksUrl), {
     issuer,
     audience,
     algorithms: ["ES256"],
+    // jose checks `exp` only when present; a token without one would never expire.
+    requiredClaims: ["exp"],
   });
 
   const sub = typeof payload.sub === "string" ? payload.sub : null;

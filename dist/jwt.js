@@ -7,15 +7,16 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 const DEFAULT_ISSUER = "https://auth.cp-platform.com";
 const DEFAULT_JWKS_URL = "https://auth.cp-platform.com/.well-known/jwks.json";
 const DEFAULT_AUDIENCE = "authenticated";
-let cachedVerifier = null;
-let cachedKey = null;
-function getVerifier(jwksUrl) {
-    if (cachedKey === jwksUrl && cachedVerifier)
-        return cachedVerifier;
-    const verifier = createRemoteJWKSet(new URL(jwksUrl));
-    cachedKey = jwksUrl;
-    cachedVerifier = verifier;
-    return verifier;
+// One key set per URL: each keeps its own cache and refetch cooldown, so a
+// process that serves two environments does not refetch on every switch.
+const keySets = new Map();
+function getKeySet(jwksUrl) {
+    let keySet = keySets.get(jwksUrl);
+    if (!keySet) {
+        keySet = createRemoteJWKSet(new URL(jwksUrl));
+        keySets.set(jwksUrl, keySet);
+    }
+    return keySet;
 }
 /**
  * Verify a cp-auth access token. Throws on tamper / expiry / wrong issuer.
@@ -27,11 +28,12 @@ export async function verifyCpJwt(token, opts = {}) {
     const jwksUrl = opts.jwksUrl ?? DEFAULT_JWKS_URL;
     const issuer = opts.issuer ?? DEFAULT_ISSUER;
     const audience = opts.audience ?? DEFAULT_AUDIENCE;
-    const verifier = getVerifier(jwksUrl);
-    const { payload } = await jwtVerify(token, verifier, {
+    const { payload } = await jwtVerify(token, getKeySet(jwksUrl), {
         issuer,
         audience,
         algorithms: ["ES256"],
+        // jose checks `exp` only when present; a token without one would never expire.
+        requiredClaims: ["exp"],
     });
     const sub = typeof payload.sub === "string" ? payload.sub : null;
     if (!sub)
