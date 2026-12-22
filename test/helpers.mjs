@@ -82,7 +82,6 @@ export const UA = {
   iosChrome: `${IOS} CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1`,
   iosFirefox: `${IOS} FxiOS/133.0 Mobile/15E148 Safari/605.1.15`,
   iosEdge: `${IOS} Version/18.0 EdgiOS/131.0.2903.68 Mobile/15E148 Safari/604.1`,
-  iosWhale: `${IOS} Version/18.1 Whale/3.8.5.1234 Mobile/15E148 Safari/604.1`,
   iosUnknownWebview: `${IOS} Mobile/15E148 SomeBank/4.2.0`,
   iosThreads: `${IOS} Mobile/22B83 Barcelona 358.0.0.27.109 (iPhone16,1; iOS 18_1; ko_KR)`,
   iosKakao: `${IOS} Mobile/15E148 KAKAOTALK 11.2.5`,
@@ -91,9 +90,18 @@ export const UA = {
     "Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   androidSamsung: `${ANDROID} SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36`,
   androidFirefox: "Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0",
-  androidWhale: `${ANDROID} Chrome/130.0.0.0 Whale/3.8.0.0 Crosswalk/29.130.0.0 Mobile Safari/537.36`,
   androidInstagram: `${ANDROID} Version/4.0 Chrome/131.0.6778.81 Mobile Safari/537.36 Instagram 359.0.0.59.89 Android`,
   androidWebview: "Mozilla/5.0 (Linux; Android 14; SM-S921N; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36",
   desktopChrome:
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 };
+
+/** A fetch that never answers; it only settles when its signal aborts. */
+export function hangingFetch() {
+  return recordingFetch((call) => new Promise((_, reject) => {
+    call.signal?.addEventListener("abort", () => reject(call.signal.reason));
+  }));
+}
+
+/** Let already-queued promise callbacks run (works with mocked timers). */
+export const settle = () => new Promise((resolve) => setImmediate(resolve));

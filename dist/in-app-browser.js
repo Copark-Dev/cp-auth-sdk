@@ -73,6 +73,10 @@ const WHITELIST_BROWSERS = [
     /Version\/[\d.]+ Mobile\/[A-Za-z0-9]+ Safari\/[\d.]+/,
     // Chrome Mobile: "Chrome/X Mobile Safari/Y" (excluded if `wv)` present)
     /Chrome\/[\d.]+ Mobile Safari\/[\d.]+/,
+    // Chrome on Android tablets omits "Mobile"; webviews put "Version/4.0" first
+    /\(KHTML, like Gecko\) Chrome\/[\d.]+ Safari\/[\d.]+/,
+    // Chrome on iOS replaces "Version/X" with "CriOS/X"
+    /CriOS\/[\d.]+ Mobile\//,
     // Samsung Internet
     /SamsungBrowser\/[\d.]+/,
     // Firefox iOS / Android

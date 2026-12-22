@@ -56,3 +56,16 @@ test("buildChromeIntentUrl keeps host, port, path and query", () => {
   );
   assert.throws(() => buildChromeIntentUrl("not a url"), TypeError);
 });
+
+test("strict mode accepts Chrome on iOS and on Android tablets", () => {
+  for (const name of ["iosChrome", "androidTabletChrome"]) {
+    assert.equal(detectInAppBrowser(UA[name], { strict: true }).isInApp, false, name);
+  }
+});
+
+test("strict mode still flags tablet webviews", () => {
+  const flagged = UA.androidTabletChrome.replace("SM-X710)", "SM-X710; wv)");
+  const unflagged = UA.androidTabletChrome.replace("Chrome/", "Version/4.0 Chrome/");
+  assert.equal(detectInAppBrowser(flagged, { strict: true }).isInApp, true);
+  assert.equal(detectInAppBrowser(unflagged, { strict: true }).isInApp, true);
+});
