@@ -21,7 +21,7 @@ This SDK gives products everything they need to plug into that model without re-
 ## Install
 
 ```bash
-npm i git+https://github.com/Copark-Dev/cp-auth-sdk.git#v0.6.0
+npm i git+https://github.com/Copark-Dev/cp-auth-sdk.git#v0.6.1
 # peer deps:
 npm i jose           # required only if you use /jwt subexport (backend)
 npm i react          # required only if you use /react subexport
@@ -61,7 +61,8 @@ Things worth knowing:
 
 - Tokens live in `localStorage` by default. When the browser blocks it, the session is kept in memory until the page closes.
 - `ensureAccessToken()` returns `null` when there is no usable session. A temporary failure (offline, timeout, 429, 5xx) keeps the stored session, so a later call can succeed; only a rejected refresh token signs the user out.
-- Requests time out after 30 seconds and reject with an error named `TimeoutError`.
+- Requests time out after 30 seconds and reject with an error named `TimeoutError`. A refresh keeps running in the background for up to 5 minutes, because its refresh token works only once.
+- `logout()` ends the session that was stored when you called it; it rejects when the network is down, but the local session is cleared either way.
 - Outside a browser the default storage is per-instance memory. Do not share one `CpAuthClient` between requests on a server — use `CpServerClient` there.
 
 ## Social login (Google / Kakao)
