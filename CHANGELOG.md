@@ -10,7 +10,7 @@ Public functions and types are unchanged. Behaviour that differs from 0.6.0:
 - `CpAuthClient`: a temporary refresh failure (offline, timeout, 429, 5xx) no longer signs the user out, and a token that is still valid is returned.
 - `CpAuthClient`: a refresh that finishes after a logout, a new login or another tab's refresh no longer overwrites or erases that session.
 - `CpAuthClient.login()` / `verifyEmail()`: a second-factor challenge no longer stores `"undefined"` as the access token; it leaves no session.
-- `CpAuthClient.logout()`: refreshes an expired access token first, so the session is also revoked on the server. If that fails it behaves as before: the expired token is sent, being offline rejects, and the local session is cleared either way.
+- `CpAuthClient.logout()`: refreshes an expired access token first, so the session is also revoked on the server (a token that is still valid is used as it is). If that fails it behaves as before: the expired token is sent, being offline rejects, and the local session is cleared either way.
 - `CpAuthClient.logout()`: ends only the session it was called for. A login made while it runs, in the same or another tab, is neither revoked nor cleared.
 - `CpAuthClient.getMe()`: returns the documented fields (`id`, `email`, …) at the top level. The raw `user`, `license` and `services` keys are still there.
 - API errors keep the server's message when `detail` is an object (for example an unconfirmed email) instead of the HTTP status text.

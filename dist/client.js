@@ -47,6 +47,8 @@ export class CpAuthClient {
     productOrigin;
     storage;
     rotation = null;
+    /** The last refresh this client stored, so logout recognises its own session. */
+    renewal = null;
     constructor(config) {
         this.http = new CpAuthHttp(trimTrailingSlash(config.authUrl), (input, init) => fetch(input, init), (status, detail) => new CpAuthApiError(status, detail));
         // React Native has `window` but no `window.location`.
@@ -108,8 +110,10 @@ export class CpAuthClient {
                 return null;
             const refresh = tr.refresh_token ?? rt;
             const adopted = this.storage.getRefresh() === rt;
-            if (adopted)
+            if (adopted) {
                 this.storage.set(tr.access_token, refresh, tr.expires_in);
+                this.renewal = { from: rt, access: tr.access_token };
+            }
             return { access: tr.access_token, refresh, adopted };
         }
         catch (e) {
@@ -169,19 +173,27 @@ export class CpAuthClient {
             this.storage.clear();
             return;
         }
-        let session = { access, refresh: this.storage.getRefresh() };
+        const refresh = this.storage.getRefresh();
+        let session = { access, refresh };
         try {
             // cp-auth revokes the session only for a live token. Without one the
             // expired token is still sent, so being offline rejects as usual.
-            if (this.expiresSoon() && session.refresh)
-                session = (await waitBriefly(this.rotate(session.refresh))) ?? session;
+            if (!this.isLoggedIn() && refresh)
+                session = (await waitBriefly(this.rotate(refresh))) ?? session;
             await this.http.logout(session.access);
         }
         finally {
-            const stored = this.storage.getAccess();
-            if (stored && isSameSession(stored, session.access))
+            if (this.isStillStored(session.access, refresh))
                 this.storage.clear();
         }
+    }
+    /** Whether the stored tokens belong to the session that had these tokens. */
+    isStillStored(access, refresh) {
+        const stored = this.storage.getAccess();
+        if (!stored)
+            return false;
+        const renewedHere = this.renewal?.access === stored && this.renewal.from === refresh;
+        return renewedHere || isSameSession(stored, access);
     }
     async getMe() {
         const t = await this.ensureAccessToken();

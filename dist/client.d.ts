@@ -10,6 +10,8 @@ export declare class CpAuthClient {
     private readonly productOrigin;
     private readonly storage;
     private rotation;
+    /** The last refresh this client stored, so logout recognises its own session. */
+    private renewal;
     constructor(config: CpAuthConfig);
     getAccessToken(): string | null;
     isLoggedIn(): boolean;
@@ -46,6 +48,8 @@ export declare class CpAuthClient {
      * while it runs, here or in another tab, is neither revoked nor cleared.
      */
     logout(): Promise<void>;
+    /** Whether the stored tokens belong to the session that had these tokens. */
+    private isStillStored;
     getMe(): Promise<CpAuthUser>;
     requestPasswordReset(email: string): Promise<void>;
     confirmPasswordReset(token: string, newPassword: string): Promise<void>;

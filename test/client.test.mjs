@@ -444,22 +444,33 @@ function assertUserBKept(storage) {
   assert.deepEqual([storage.state.access, storage.state.refresh], ["b-access", "b-refresh"]);
 }
 
-for (const [when, session] of [["has expired", () => ({ ...EXPIRED })], ["is about to expire", NEAR_EXPIRY]]) {
-  test(`logout revokes the old account when another signs in during its refresh (token ${when})`, async (t) => {
-    const storage = openStorage(session());
-    const { auth, calls, answers } = setupHeldLogout(t, storage);
-    const pending = auth.logout();
-    await settle();
-    await auth.login("b@example.test", "pw");
-    answers.refresh(json(REFRESHED));
-    await settle();
-    assert.deepEqual(logoutCalls(calls).map(bearerOf), ["Bearer refreshed"]);
-    answers.logout(json({}));
-    await pending;
-    assertUserBKept(storage);
-    assert.equal(auth.isLoggedIn(), true);
-  });
-}
+test("logout revokes the old account when another signs in during its refresh", async (t) => {
+  const storage = openStorage({ ...EXPIRED });
+  const { auth, calls, answers } = setupHeldLogout(t, storage);
+  const pending = auth.logout();
+  await settle();
+  await auth.login("b@example.test", "pw");
+  answers.refresh(json(REFRESHED));
+  await settle();
+  assert.deepEqual(logoutCalls(calls).map(bearerOf), ["Bearer refreshed"]);
+  answers.logout(json({}));
+  await pending;
+  assertUserBKept(storage);
+  assert.equal(auth.isLoggedIn(), true);
+});
+
+test("logout uses a token that is still valid instead of waiting for a refresh", async (t) => {
+  const session = NEAR_EXPIRY();
+  const storage = openStorage(session);
+  const { auth, calls, answers } = setupHeldLogout(t, storage);
+  const pending = auth.logout();
+  await settle();
+  assert.deepEqual(calls.map((c) => c.url), [`${AUTH_URL}/auth/logout`]);
+  assert.equal(bearerOf(calls[0]), `Bearer ${session.access}`);
+  answers.logout(json({}));
+  await pending;
+  assert.equal(storage.state.access, null);
+});
 
 test("logout leaves a login made in another tab during its refresh alone", async (t) => {
   const storage = openStorage({ ...EXPIRED });
@@ -498,8 +509,23 @@ test("logout still clears the session when another tab renewed it meanwhile", as
   assert.deepEqual([storage.state.access, storage.state.refresh], [null, null]);
 });
 
-test("logout joins a refresh that is already running", async (t) => {
+// These tokens carry no readable `session_id`, as in runtimes without `atob`.
+test("logout clears the tokens its own refresh stored while it ran", async (t) => {
   const storage = openStorage(NEAR_EXPIRY());
+  const { auth, answers } = setupHeldLogout(t, storage);
+  const token = auth.ensureAccessToken();
+  await settle();
+  const pending = auth.logout();
+  await settle();
+  answers.refresh(json(REFRESHED));
+  assert.equal(await token, "refreshed");
+  answers.logout(json({}));
+  await pending;
+  assert.deepEqual([storage.state.access, storage.state.refresh], [null, null]);
+});
+
+test("logout joins a refresh that is already running", async (t) => {
+  const storage = openStorage({ ...EXPIRED });
   const { auth, calls, answers } = setupHeldLogout(t, storage);
   const token = auth.ensureAccessToken();
   const pending = auth.logout();
