@@ -7,8 +7,7 @@
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 
 const DEFAULT_ISSUER = "https://auth.cp-platform.com";
-const DEFAULT_JWKS_URL =
-  "https://auth.cp-platform.com/.well-known/jwks.json";
+const DEFAULT_JWKS_URL = "https://auth.cp-platform.com/.well-known/jwks.json";
 const DEFAULT_AUDIENCE = "authenticated";
 
 export type CpJwtVerifyOptions = {

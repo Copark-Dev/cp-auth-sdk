@@ -103,19 +103,18 @@ export class CpAuthClient {
    * replacement must survive whatever this request answers.
    */
   private async rotate(rt: string): Promise<string | null> {
-    let tr: TokenResponse;
     try {
-      tr = await this.http.post<TokenResponse>("/auth/refresh", {
+      const tr = await this.http.post<TokenResponse>("/auth/refresh", {
         refresh_token: rt,
       });
+      if (!tr.access_token || this.storage.getRefresh() !== rt) return null;
+      this.storage.set(tr.access_token, tr.refresh_token ?? rt, tr.expires_in);
+      return tr.access_token;
     } catch (e) {
       if (isRefreshRejected(e) && this.storage.getRefresh() === rt)
         this.storage.clear();
       return null;
     }
-    if (!tr.access_token || this.storage.getRefresh() !== rt) return null;
-    this.storage.set(tr.access_token, tr.refresh_token ?? rt, tr.expires_in);
-    return tr.access_token;
   }
 
   /**
