@@ -73,12 +73,10 @@ test("calls fetch unbound, as edge runtimes require", async (t) => {
 test("hanging requests time out; logout stays best effort", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const cp = new CpServerClient({ authUrl: AUTH_URL, fetch: hangingFetch().impl });
-  const refresh = cp.refreshToken("r");
   const userInfo = cp.getUserInfo("a");
   const logout = cp.logout("a");
   await settle();
   t.mock.timers.tick(30_000);
-  await assert.rejects(refresh, { name: "TimeoutError" });
   await assert.rejects(userInfo, { name: "TimeoutError" });
   assert.equal(await logout, undefined);
 });
@@ -86,4 +84,15 @@ test("hanging requests time out; logout stays best effort", async (t) => {
 test("structured server errors keep their message", async () => {
   const { cp } = setup(() => json({ detail: { code: "X", message: "structured" } }, 403));
   await assert.rejects(cp.refreshToken("r"), { status: 403, detail: "structured" });
+});
+
+test("refreshToken waits 5 minutes: retrying a used refresh token ends the session", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { impl, calls } = hangingFetch();
+  const pending = new CpServerClient({ authUrl: AUTH_URL, fetch: impl }).refreshToken("r");
+  await settle();
+  t.mock.timers.tick(299_999);
+  assert.equal(calls[0].signal.aborted, false);
+  t.mock.timers.tick(1);
+  await assert.rejects(pending, { name: "TimeoutError" });
 });

@@ -33,8 +33,9 @@ class MemoryBacked {
     }
 }
 class LocalStorageBacked {
-    // Holds the session when the browser refuses the write (blocked storage,
-    // quota), so signing in still works until the page is closed.
+    // Holds the session once the browser has refused a write (blocked storage,
+    // quota), so signing in still works until the page is closed. From then on
+    // localStorage belongs to the other tabs and is left alone.
     fallback = null;
     getAccess() {
         return this.fallback ? this.fallback.getAccess() : this.read(ACCESS_KEY);
@@ -49,6 +50,8 @@ class LocalStorageBacked {
         return v ? parseInt(v, 10) : null;
     }
     set(access, refresh, expiresIn) {
+        if (this.fallback)
+            return this.fallback.set(access, refresh, expiresIn);
         try {
             window.localStorage.setItem(ACCESS_KEY, access);
             if (refresh)
@@ -56,18 +59,22 @@ class LocalStorageBacked {
             else
                 window.localStorage.removeItem(REFRESH_KEY);
             window.localStorage.setItem(EXPIRY_KEY, String(Date.now() + expiresIn * 1000));
-            this.fallback = null;
         }
         catch {
             // Drop everything: a write that failed halfway must not leave the new
             // access token next to the previous account's refresh token.
-            this.clear();
+            this.removeStored();
             this.fallback = new MemoryBacked();
             this.fallback.set(access, refresh, expiresIn);
         }
     }
     clear() {
-        this.fallback = null;
+        if (this.fallback)
+            this.fallback.clear();
+        else
+            this.removeStored();
+    }
+    removeStored() {
         try {
             window.localStorage.removeItem(ACCESS_KEY);
             window.localStorage.removeItem(REFRESH_KEY);

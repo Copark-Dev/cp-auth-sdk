@@ -44,11 +44,10 @@ export class CpServerClient {
     /**
      * Refresh a cp-auth session (login / signup / email verification). Refresh
      * tokens issued by `/oauth/token` are renewed at that endpoint instead.
+     * Each refresh token works once, so this waits up to 5 minutes for the answer.
      */
     async refreshToken(refreshToken) {
-        return this.http.post("/auth/refresh", {
-            refresh_token: refreshToken,
-        });
+        return this.http.refresh(refreshToken);
     }
     /**
      * Fetch the user info associated with an access token from `/oauth/token`

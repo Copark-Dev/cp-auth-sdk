@@ -9,19 +9,21 @@ export declare class CpAuthClient {
     private readonly http;
     private readonly productOrigin;
     private readonly storage;
-    private refreshInflight;
+    private rotation;
     constructor(config: CpAuthConfig);
     getAccessToken(): string | null;
     isLoggedIn(): boolean;
     /** Returns a valid access token, refreshing if it expires soon. */
     ensureAccessToken(): Promise<string | null>;
-    private refresh;
+    private expiresSoon;
+    /** Coalesces concurrent attempts to avoid burning the refresh token. */
+    private rotate;
     /**
      * The stored refresh token is compared again after the request: a logout, a
      * new login or another tab may have replaced the session meanwhile, and the
      * replacement must survive whatever this request answers.
      */
-    private rotate;
+    private requestRotation;
     /**
      * A second-factor challenge answers 200 without tokens. The earlier session
      * is dropped too, so the client cannot keep acting as the previous account.
@@ -39,6 +41,10 @@ export declare class CpAuthClient {
         phone_consent: boolean;
         nickname?: string;
     }): Promise<SignupResult>;
+    /**
+     * Ends the session that is stored when this is called. A login that happens
+     * while it runs, here or in another tab, is neither revoked nor cleared.
+     */
     logout(): Promise<void>;
     getMe(): Promise<CpAuthUser>;
     requestPasswordReset(email: string): Promise<void>;

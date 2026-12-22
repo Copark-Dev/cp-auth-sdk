@@ -12,13 +12,18 @@ import type {
 } from "./types.js";
 import { createStorage, type TokenStorage } from "./storage.js";
 import { detectInAppBrowser, buildChromeIntentUrl } from "./in-app-browser.js";
-import { CpAuthHttp, trimTrailingSlash } from "./http.js";
+import { CpAuthHttp, trimTrailingSlash, waitBriefly } from "./http.js";
 
 const REFRESH_SKEW_MS = 60_000; // refresh 1 min before expiry
 
 // Answers that mean "this refresh token is dead". Anything else (offline,
 // timeout, 429, 5xx, a proxy's error page) is temporary and keeps the session.
 const REFRESH_REJECTED_STATUSES = [400, 401, 403, 422];
+
+type StoredSession = { access: string; refresh: string | null };
+
+/** `adopted` is false when another session had taken over the storage. */
+type RotatedSession = StoredSession & { adopted: boolean };
 
 /** cp-auth wraps the profile as `{ user, license, services }`. */
 type MeEnvelope = {
@@ -41,11 +46,37 @@ function isRefreshRejected(e: unknown): boolean {
   );
 }
 
+/** The session a cp-auth token belongs to. Read, not verified: for comparing only. */
+function sessionIdOf(accessToken: string): string | null {
+  try {
+    const payload = accessToken
+      .split(".")[1]
+      .replace(/-/g, "+")
+      .replace(/_/g, "/");
+    const { session_id } = JSON.parse(atob(payload)) as {
+      session_id?: unknown;
+    };
+    return typeof session_id === "string" ? session_id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Refreshing replaces both tokens but not the session id. */
+function isSameSession(accessA: string, accessB: string): boolean {
+  if (accessA === accessB) return true;
+  const id = sessionIdOf(accessA);
+  return id !== null && id === sessionIdOf(accessB);
+}
+
 export class CpAuthClient {
   private readonly http: CpAuthHttp;
   private readonly productOrigin: string;
   private readonly storage: TokenStorage;
-  private refreshInflight: Promise<string | null> | null = null;
+  private rotation: {
+    refreshToken: string;
+    result: Promise<RotatedSession | null>;
+  } | null = null;
 
   constructor(config: CpAuthConfig) {
     this.http = new CpAuthHttp(
@@ -76,25 +107,30 @@ export class CpAuthClient {
   /** Returns a valid access token, refreshing if it expires soon. */
   async ensureAccessToken(): Promise<string | null> {
     const t = this.storage.getAccess();
-    const exp = this.storage.getExpiresAt();
     if (!t) return null;
-    if (exp && Date.now() < exp - REFRESH_SKEW_MS) return t;
-    const refreshed = await this.refresh();
-    if (refreshed) return refreshed;
+    if (!this.expiresSoon()) return t;
+    const rt = this.storage.getRefresh();
+    const rotated = rt ? await waitBriefly(this.rotate(rt)) : null;
+    if (rotated?.adopted) return rotated.access;
     // Not refreshed, but the stored session may still be usable: a temporary
     // failure inside the skew window, or a login / another tab that got there first.
     return this.isLoggedIn() ? this.storage.getAccess() : null;
   }
 
-  private refresh(): Promise<string | null> {
-    // Coalesce concurrent refresh attempts to avoid burning the refresh token.
-    if (this.refreshInflight) return this.refreshInflight;
-    const rt = this.storage.getRefresh();
-    if (!rt) return Promise.resolve(null);
-    this.refreshInflight = this.rotate(rt).finally(() => {
-      this.refreshInflight = null;
+  private expiresSoon(): boolean {
+    const exp = this.storage.getExpiresAt();
+    return !exp || Date.now() >= exp - REFRESH_SKEW_MS;
+  }
+
+  /** Coalesces concurrent attempts to avoid burning the refresh token. */
+  private rotate(refreshToken: string): Promise<RotatedSession | null> {
+    if (this.rotation?.refreshToken === refreshToken)
+      return this.rotation.result;
+    const result = this.requestRotation(refreshToken).finally(() => {
+      if (this.rotation?.result === result) this.rotation = null;
     });
-    return this.refreshInflight;
+    this.rotation = { refreshToken, result };
+    return result;
   }
 
   /**
@@ -102,14 +138,14 @@ export class CpAuthClient {
    * new login or another tab may have replaced the session meanwhile, and the
    * replacement must survive whatever this request answers.
    */
-  private async rotate(rt: string): Promise<string | null> {
+  private async requestRotation(rt: string): Promise<RotatedSession | null> {
     try {
-      const tr = await this.http.post<TokenResponse>("/auth/refresh", {
-        refresh_token: rt,
-      });
-      if (!tr.access_token || this.storage.getRefresh() !== rt) return null;
-      this.storage.set(tr.access_token, tr.refresh_token ?? rt, tr.expires_in);
-      return tr.access_token;
+      const tr = await this.http.refresh<TokenResponse>(rt);
+      if (!tr.access_token) return null;
+      const refresh = tr.refresh_token ?? rt;
+      const adopted = this.storage.getRefresh() === rt;
+      if (adopted) this.storage.set(tr.access_token, refresh, tr.expires_in);
+      return { access: tr.access_token, refresh, adopted };
     } catch (e) {
       if (isRefreshRejected(e) && this.storage.getRefresh() === rt)
         this.storage.clear();
@@ -177,14 +213,26 @@ export class CpAuthClient {
     };
   }
 
+  /**
+   * Ends the session that is stored when this is called. A login that happens
+   * while it runs, here or in another tab, is neither revoked nor cleared.
+   */
   async logout(): Promise<void> {
-    try {
-      // cp-auth revokes the session only for a live token, so refresh first:
-      // otherwise the refresh token would outlive the logout on the server.
-      const t = await this.ensureAccessToken();
-      if (t) await this.http.logout(t);
-    } finally {
+    const access = this.storage.getAccess();
+    if (!access) {
       this.storage.clear();
+      return;
+    }
+    let session: StoredSession = { access, refresh: this.storage.getRefresh() };
+    try {
+      // cp-auth revokes the session only for a live token. Without one the
+      // expired token is still sent, so being offline rejects as usual.
+      if (this.expiresSoon() && session.refresh)
+        session = (await waitBriefly(this.rotate(session.refresh))) ?? session;
+      await this.http.logout(session.access);
+    } finally {
+      const stored = this.storage.getAccess();
+      if (stored && isSameSession(stored, session.access)) this.storage.clear();
     }
   }
 

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CpAuthApiError, CpAuthClient } from "../dist/index.js";
+import { createStorage } from "../dist/storage.js";
 import {
   AUTH_URL,
+  FakeLocalStorage,
   PRODUCT_ORIGIN,
   TOKENS,
   UA,
@@ -363,20 +365,43 @@ test("structured server errors keep their message", async (t) => {
   });
 });
 
-test("a hanging refresh times out and lets later calls retry", async (t) => {
+test("callers stop waiting for a slow refresh after 30 s, but its answer still counts", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const storage = openStorage(EXPIRED);
+  let answer;
+  const { auth, calls } = setup(t, () => new Promise((resolve) => { answer = resolve; }), { config: { storage } });
+  const pending = auth.ensureAccessToken();
+  await settle();
+  t.mock.timers.tick(30_000);
+  assert.equal(await pending, null);
+  assert.equal(calls[0].signal.aborted, false);
+  assert.equal(storage.state.refresh, "old-refresh");
+
+  // Sending the same refresh token again would look like theft to the server.
+  const joined = auth.ensureAccessToken();
+  await settle();
+  assert.equal(calls.length, 1);
+  answer(json(REFRESHED));
+  assert.equal(await joined, "refreshed");
+  assert.equal(storage.state.refresh, "refresh-2");
+});
+
+test("a refresh that never answers is given up after 5 minutes and can be retried", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const storage = openStorage(EXPIRED);
   const { impl, calls } = hangingFetch();
   stubGlobals(t, { fetch: impl });
   const auth = new CpAuthClient({ authUrl: AUTH_URL, productOrigin: PRODUCT_ORIGIN, storage });
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const pending = auth.ensureAccessToken();
-    await settle();
-    t.mock.timers.tick(30_000);
-    assert.equal(await pending, null);
-    assert.equal(calls.length, attempt);
-  }
+  const pending = auth.ensureAccessToken();
+  await settle();
+  t.mock.timers.tick(300_000);
+  assert.equal(await pending, null);
+  await settle();
+  auth.ensureAccessToken();
+  await settle();
+  assert.equal(calls.length, 2);
   assert.equal(storage.state.refresh, "old-refresh");
+  t.mock.timers.tick(300_000);
 });
 
 test("a hanging request rejects with a TimeoutError", async (t) => {
@@ -392,4 +417,135 @@ test("a hanging request rejects with a TimeoutError", async (t) => {
 test("the client can be constructed where window has no location (React Native)", (t) => {
   stubGlobals(t, { window: {} });
   assert.doesNotThrow(() => new CpAuthClient({ authUrl: AUTH_URL, storage: "memory" }));
+});
+
+// ─── Logout ends one session, not whichever is stored when it finishes ──
+
+const USER_B = { ...TOKENS, access_token: "b-access", refresh_token: "b-refresh" };
+const bearerOf = (call) => call.headers.Authorization;
+const logoutCalls = (calls) => calls.filter((c) => c.url.endsWith("/auth/logout"));
+
+/** Unsigned token shaped like cp-auth's: only `session_id` matters here. */
+const accessTokenFor = (sessionId, n) =>
+  `h.${Buffer.from(JSON.stringify({ session_id: sessionId, n, name: "가나" })).toString("base64url")}.s`;
+
+/** Answers login with user B; refresh and logout wait until the test answers. */
+function setupHeldLogout(t, storage) {
+  const answers = {};
+  const hold = (name) => new Promise((resolve) => { answers[name] = resolve; });
+  const context = setup(t, (call) => {
+    if (call.url.endsWith("/auth/login")) return json(USER_B);
+    return hold(call.url.endsWith("/auth/refresh") ? "refresh" : "logout");
+  }, { config: { storage } });
+  return { ...context, answers };
+}
+
+function assertUserBKept(storage) {
+  assert.deepEqual([storage.state.access, storage.state.refresh], ["b-access", "b-refresh"]);
+}
+
+for (const [when, session] of [["has expired", () => ({ ...EXPIRED })], ["is about to expire", NEAR_EXPIRY]]) {
+  test(`logout revokes the old account when another signs in during its refresh (token ${when})`, async (t) => {
+    const storage = openStorage(session());
+    const { auth, calls, answers } = setupHeldLogout(t, storage);
+    const pending = auth.logout();
+    await settle();
+    await auth.login("b@example.test", "pw");
+    answers.refresh(json(REFRESHED));
+    await settle();
+    assert.deepEqual(logoutCalls(calls).map(bearerOf), ["Bearer refreshed"]);
+    answers.logout(json({}));
+    await pending;
+    assertUserBKept(storage);
+    assert.equal(auth.isLoggedIn(), true);
+  });
+}
+
+test("logout leaves a login made in another tab during its refresh alone", async (t) => {
+  const storage = openStorage({ ...EXPIRED });
+  const { auth, calls, answers } = setupHeldLogout(t, storage);
+  const pending = auth.logout();
+  await settle();
+  storage.set("b-access", "b-refresh", 3600);
+  answers.refresh(json(REFRESHED));
+  await settle();
+  assert.deepEqual(logoutCalls(calls).map(bearerOf), ["Bearer refreshed"]);
+  answers.logout(json({}));
+  await pending;
+  assertUserBKept(storage);
+});
+
+test("logout leaves a login made while its own answer is late alone", async (t) => {
+  const storage = openStorage({ access: "a-access", refresh: "a-refresh", expiresAt: Date.now() + 3_600_000 });
+  const { auth, calls, answers } = setupHeldLogout(t, storage);
+  const pending = auth.logout();
+  await settle();
+  await auth.login("b@example.test", "pw");
+  answers.logout(json({}));
+  await pending;
+  assert.deepEqual(logoutCalls(calls).map(bearerOf), ["Bearer a-access"]);
+  assertUserBKept(storage);
+});
+
+test("logout still clears the session when another tab renewed it meanwhile", async (t) => {
+  const storage = openStorage({ access: accessTokenFor("s1", 1), refresh: "a-1", expiresAt: Date.now() + 3_600_000 });
+  const { auth, answers } = setupHeldLogout(t, storage);
+  const pending = auth.logout();
+  await settle();
+  storage.set(accessTokenFor("s1", 2), "a-2", 3600);
+  answers.logout(json({}));
+  await pending;
+  assert.deepEqual([storage.state.access, storage.state.refresh], [null, null]);
+});
+
+test("logout joins a refresh that is already running", async (t) => {
+  const storage = openStorage(NEAR_EXPIRY());
+  const { auth, calls, answers } = setupHeldLogout(t, storage);
+  const token = auth.ensureAccessToken();
+  const pending = auth.logout();
+  await settle();
+  answers.refresh(json(REFRESHED));
+  assert.equal(await token, "refreshed");
+  await settle();
+  answers.logout(json({}));
+  await pending;
+  assert.deepEqual(calls.map((c) => c.url), [`${AUTH_URL}/auth/refresh`, `${AUTH_URL}/auth/logout`]);
+  assert.equal(storage.state.access, null);
+});
+
+test("logout reports being offline even when the token has expired", async (t) => {
+  const storage = openStorage({ ...EXPIRED });
+  const failure = new TypeError("fetch failed");
+  const { auth } = setup(t, () => { throw failure; }, { config: { storage } });
+  await assert.rejects(auth.logout(), (e) => e === failure);
+  assert.deepEqual([storage.state.access, storage.state.refresh], [null, null]);
+});
+
+test("logout falls back to the expired token when it cannot be refreshed", async (t) => {
+  const storage = openStorage({ ...EXPIRED });
+  const { auth, calls } = setup(t, () => json({ detail: "try later" }, 503), { config: { storage } });
+  await auth.logout();
+  assert.deepEqual(logoutCalls(calls).map(bearerOf), ["Bearer old-access"]);
+  assert.equal(storage.state.refresh, null);
+});
+
+test("a tab that fell back to memory never touches another tab's login", async (t) => {
+  const localStorage = new FakeLocalStorage();
+  const refuse = () => { throw new DOMException("quota", "QuotaExceededError"); };
+  stubGlobals(t, { window: fakeWindow({ localStorage }) });
+  const otherTabLogin = { access: "b-access", refresh: "b-refresh" };
+  for (const answer of [() => json({ detail: "expired" }, 401), () => json({ ...REFRESHED, expires_in: 3600 })]) {
+    const { auth } = setup(t, (call) => call.url.endsWith("/auth/login") ? json({ ...TOKENS, expires_in: 1 }) : answer(), {
+      config: { storage: "localStorage" },
+    });
+    localStorage.setItem = refuse;
+    await auth.login("a@example.test", "pw");
+    delete localStorage.setItem;
+    createStorage("localStorage").set(otherTabLogin.access, otherTabLogin.refresh, 3600);
+    await auth.ensureAccessToken();
+    await auth.logout();
+    assert.equal(auth.isLoggedIn(), false);
+    assert.equal(localStorage.getItem("cp_auth_access_token"), otherTabLogin.access);
+    assert.equal(localStorage.getItem("cp_auth_refresh_token"), otherTabLogin.refresh);
+  }
 });

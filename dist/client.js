@@ -4,7 +4,7 @@
 // in the response body and stashed via the storage layer.
 import { createStorage } from "./storage.js";
 import { detectInAppBrowser, buildChromeIntentUrl } from "./in-app-browser.js";
-import { CpAuthHttp, trimTrailingSlash } from "./http.js";
+import { CpAuthHttp, trimTrailingSlash, waitBriefly } from "./http.js";
 const REFRESH_SKEW_MS = 60_000; // refresh 1 min before expiry
 // Answers that mean "this refresh token is dead". Anything else (offline,
 // timeout, 429, 5xx, a proxy's error page) is temporary and keeps the session.
@@ -21,11 +21,32 @@ class CpAuthApiError extends Error {
 function isRefreshRejected(e) {
     return (e instanceof CpAuthApiError && REFRESH_REJECTED_STATUSES.includes(e.status));
 }
+/** The session a cp-auth token belongs to. Read, not verified: for comparing only. */
+function sessionIdOf(accessToken) {
+    try {
+        const payload = accessToken
+            .split(".")[1]
+            .replace(/-/g, "+")
+            .replace(/_/g, "/");
+        const { session_id } = JSON.parse(atob(payload));
+        return typeof session_id === "string" ? session_id : null;
+    }
+    catch {
+        return null;
+    }
+}
+/** Refreshing replaces both tokens but not the session id. */
+function isSameSession(accessA, accessB) {
+    if (accessA === accessB)
+        return true;
+    const id = sessionIdOf(accessA);
+    return id !== null && id === sessionIdOf(accessB);
+}
 export class CpAuthClient {
     http;
     productOrigin;
     storage;
-    refreshInflight = null;
+    rotation = null;
     constructor(config) {
         this.http = new CpAuthHttp(trimTrailingSlash(config.authUrl), (input, init) => fetch(input, init), (status, detail) => new CpAuthApiError(status, detail));
         // React Native has `window` but no `window.location`.
@@ -48,44 +69,48 @@ export class CpAuthClient {
     /** Returns a valid access token, refreshing if it expires soon. */
     async ensureAccessToken() {
         const t = this.storage.getAccess();
-        const exp = this.storage.getExpiresAt();
         if (!t)
             return null;
-        if (exp && Date.now() < exp - REFRESH_SKEW_MS)
+        if (!this.expiresSoon())
             return t;
-        const refreshed = await this.refresh();
-        if (refreshed)
-            return refreshed;
+        const rt = this.storage.getRefresh();
+        const rotated = rt ? await waitBriefly(this.rotate(rt)) : null;
+        if (rotated?.adopted)
+            return rotated.access;
         // Not refreshed, but the stored session may still be usable: a temporary
         // failure inside the skew window, or a login / another tab that got there first.
         return this.isLoggedIn() ? this.storage.getAccess() : null;
     }
-    refresh() {
-        // Coalesce concurrent refresh attempts to avoid burning the refresh token.
-        if (this.refreshInflight)
-            return this.refreshInflight;
-        const rt = this.storage.getRefresh();
-        if (!rt)
-            return Promise.resolve(null);
-        this.refreshInflight = this.rotate(rt).finally(() => {
-            this.refreshInflight = null;
+    expiresSoon() {
+        const exp = this.storage.getExpiresAt();
+        return !exp || Date.now() >= exp - REFRESH_SKEW_MS;
+    }
+    /** Coalesces concurrent attempts to avoid burning the refresh token. */
+    rotate(refreshToken) {
+        if (this.rotation?.refreshToken === refreshToken)
+            return this.rotation.result;
+        const result = this.requestRotation(refreshToken).finally(() => {
+            if (this.rotation?.result === result)
+                this.rotation = null;
         });
-        return this.refreshInflight;
+        this.rotation = { refreshToken, result };
+        return result;
     }
     /**
      * The stored refresh token is compared again after the request: a logout, a
      * new login or another tab may have replaced the session meanwhile, and the
      * replacement must survive whatever this request answers.
      */
-    async rotate(rt) {
+    async requestRotation(rt) {
         try {
-            const tr = await this.http.post("/auth/refresh", {
-                refresh_token: rt,
-            });
-            if (!tr.access_token || this.storage.getRefresh() !== rt)
+            const tr = await this.http.refresh(rt);
+            if (!tr.access_token)
                 return null;
-            this.storage.set(tr.access_token, tr.refresh_token ?? rt, tr.expires_in);
-            return tr.access_token;
+            const refresh = tr.refresh_token ?? rt;
+            const adopted = this.storage.getRefresh() === rt;
+            if (adopted)
+                this.storage.set(tr.access_token, refresh, tr.expires_in);
+            return { access: tr.access_token, refresh, adopted };
         }
         catch (e) {
             if (isRefreshRejected(e) && this.storage.getRefresh() === rt)
@@ -134,16 +159,28 @@ export class CpAuthClient {
             message: raw.message,
         };
     }
+    /**
+     * Ends the session that is stored when this is called. A login that happens
+     * while it runs, here or in another tab, is neither revoked nor cleared.
+     */
     async logout() {
+        const access = this.storage.getAccess();
+        if (!access) {
+            this.storage.clear();
+            return;
+        }
+        let session = { access, refresh: this.storage.getRefresh() };
         try {
-            // cp-auth revokes the session only for a live token, so refresh first:
-            // otherwise the refresh token would outlive the logout on the server.
-            const t = await this.ensureAccessToken();
-            if (t)
-                await this.http.logout(t);
+            // cp-auth revokes the session only for a live token. Without one the
+            // expired token is still sent, so being offline rejects as usual.
+            if (this.expiresSoon() && session.refresh)
+                session = (await waitBriefly(this.rotate(session.refresh))) ?? session;
+            await this.http.logout(session.access);
         }
         finally {
-            this.storage.clear();
+            const stored = this.storage.getAccess();
+            if (stored && isSameSession(stored, session.access))
+                this.storage.clear();
         }
     }
     async getMe() {

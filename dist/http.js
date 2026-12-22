@@ -1,6 +1,10 @@
 // Request plumbing shared by the REST clients. Internal: not reachable through
 // the package's export map.
 const REQUEST_TIMEOUT_MS = 30_000;
+// Refresh tokens are single-use: giving up on a refresh the server has already
+// done leaves us with a used token, and sending that again ends the session as
+// stolen. Still finite, because React Native on Android never gives up itself.
+const REFRESH_TIMEOUT_MS = 300_000;
 export function trimTrailingSlash(url) {
     return url.replace(/\/$/, "");
 }
@@ -15,15 +19,28 @@ export function resolveFetch(custom, clientName) {
  * Bound a request, body included, so a stalled connection cannot hang the
  * caller. AbortSignal.timeout() would do, but React Native does not have it.
  */
-export async function withTimeout(run) {
+export async function withTimeout(run, timeoutMs = REQUEST_TIMEOUT_MS) {
     const controller = new AbortController();
     const timer = setTimeout(() => {
-        const reason = new Error(`Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`);
+        const reason = new Error(`Request timed out after ${timeoutMs / 1000}s`);
         reason.name = "TimeoutError";
         controller.abort(reason);
-    }, REQUEST_TIMEOUT_MS);
+    }, timeoutMs);
     try {
         return await run(controller.signal);
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+/** Wait for `work` as long as for any request; `null` when it takes longer. */
+export async function waitBriefly(work) {
+    let timer;
+    const giveUp = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), REQUEST_TIMEOUT_MS);
+    });
+    try {
+        return await Promise.race([work, giveUp]);
     }
     finally {
         clearTimeout(timer);
@@ -56,12 +73,15 @@ export class CpAuthHttp {
         this.fetchImpl = fetchImpl;
         this.createError = createError;
     }
-    post(path, body) {
+    post(path, body, timeoutMs) {
         return this.requestJson(path, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
-        });
+        }, timeoutMs);
+    }
+    refresh(refreshToken) {
+        return this.post("/auth/refresh", { refresh_token: refreshToken }, REFRESH_TIMEOUT_MS);
     }
     getAuthorized(path, accessToken) {
         return this.requestJson(path, { headers: bearer(accessToken) });
@@ -74,13 +94,13 @@ export class CpAuthHttp {
             signal,
         }));
     }
-    requestJson(path, init) {
+    requestJson(path, init, timeoutMs) {
         return withTimeout(async (signal) => {
             const r = await this.send(path, { ...init, signal });
             if (!r.ok)
                 throw this.createError(r.status, await readDetail(r));
             return (await r.json());
-        });
+        }, timeoutMs);
     }
     send(path, init) {
         // Called unbound: browsers and edge runtimes reject fetch with a foreign `this`.

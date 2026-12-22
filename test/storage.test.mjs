@@ -66,8 +66,21 @@ test("a write that fails halfway never mixes two accounts", (t) => {
   storage.set("user-b", "user-b-refresh", 3600);
   assert.deepEqual(read(storage), ["user-b", "user-b-refresh", true]);
   assert.equal(localStorage.size, 0);
+});
+
+test("a tab in memory mode leaves localStorage to the other tabs", (t) => {
+  const localStorage = new FullLocalStorage(0);
+  stubGlobals(t, { window: { localStorage } });
+  const thisTab = createStorage("localStorage");
+  thisTab.set("user-a", "user-a-refresh", 3600);
   localStorage.writesLeft = Infinity;
-  storage.set("user-c", "user-c-refresh", 3600);
-  assert.equal(localStorage.getItem("cp_auth_access_token"), "user-c");
-  assert.deepEqual(read(storage), ["user-c", "user-c-refresh", true]);
+  const otherTab = createStorage("localStorage");
+  otherTab.set("user-b", "user-b-refresh", 3600);
+
+  thisTab.set("user-a-2", "user-a-refresh-2", 3600);
+  assert.deepEqual(read(thisTab), ["user-a-2", "user-a-refresh-2", true]);
+  assert.deepEqual(read(otherTab), ["user-b", "user-b-refresh", true]);
+  thisTab.clear();
+  assert.deepEqual(read(thisTab), [null, null, false]);
+  assert.deepEqual(read(otherTab), ["user-b", "user-b-refresh", true]);
 });

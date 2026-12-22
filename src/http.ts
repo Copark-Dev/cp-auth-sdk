@@ -3,6 +3,11 @@
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
+// Refresh tokens are single-use: giving up on a refresh the server has already
+// done leaves us with a used token, and sending that again ends the session as
+// stolen. Still finite, because React Native on Android never gives up itself.
+const REFRESH_TIMEOUT_MS = 300_000;
+
 export function trimTrailingSlash(url: string): string {
   return url.replace(/\/$/, "");
 }
@@ -26,17 +31,29 @@ export function resolveFetch(
  */
 export async function withTimeout<T>(
   run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => {
-    const reason = new Error(
-      `Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`,
-    );
+    const reason = new Error(`Request timed out after ${timeoutMs / 1000}s`);
     reason.name = "TimeoutError";
     controller.abort(reason);
-  }, REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
   try {
     return await run(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Wait for `work` as long as for any request; `null` when it takes longer. */
+export async function waitBriefly<T>(work: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const giveUp = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), REQUEST_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([work, giveUp]);
   } finally {
     clearTimeout(timer);
   }
@@ -68,12 +85,24 @@ export class CpAuthHttp {
     private readonly createError: (status: number, detail: string) => Error,
   ) {}
 
-  post<T>(path: string, body: unknown): Promise<T> {
-    return this.requestJson<T>(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+  post<T>(path: string, body: unknown, timeoutMs?: number): Promise<T> {
+    return this.requestJson<T>(
+      path,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      timeoutMs,
+    );
+  }
+
+  refresh<T>(refreshToken: string): Promise<T> {
+    return this.post<T>(
+      "/auth/refresh",
+      { refresh_token: refreshToken },
+      REFRESH_TIMEOUT_MS,
+    );
   }
 
   getAuthorized<T>(path: string, accessToken: string): Promise<T> {
@@ -91,12 +120,16 @@ export class CpAuthHttp {
     );
   }
 
-  requestJson<T>(path: string, init: RequestInit): Promise<T> {
+  requestJson<T>(
+    path: string,
+    init: RequestInit,
+    timeoutMs?: number,
+  ): Promise<T> {
     return withTimeout(async (signal) => {
       const r = await this.send(path, { ...init, signal });
       if (!r.ok) throw this.createError(r.status, await readDetail(r));
       return (await r.json()) as T;
-    });
+    }, timeoutMs);
   }
 
   private send(path: string, init: RequestInit): Promise<Response> {
