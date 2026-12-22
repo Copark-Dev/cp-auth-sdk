@@ -6,7 +6,7 @@ declare class CpAuthApiError extends Error {
     constructor(status: number, detail: string);
 }
 export declare class CpAuthClient {
-    private readonly authUrl;
+    private readonly http;
     private readonly productOrigin;
     private readonly storage;
     private refreshInflight;
@@ -16,6 +16,21 @@ export declare class CpAuthClient {
     /** Returns a valid access token, refreshing if it expires soon. */
     ensureAccessToken(): Promise<string | null>;
     private refresh;
+    /**
+     * The stored refresh token is compared again after the request: a logout, a
+     * new login or another tab may have replaced the session meanwhile, and the
+     * replacement must survive whatever this request answers.
+     */
+    private rotate;
+    /**
+     * A second-factor challenge answers 200 without tokens. The earlier session
+     * is dropped too, so the client cannot keep acting as the previous account.
+     */
+    private startSession;
+    /**
+     * Accounts with a second factor resolve to `{ mfa_required, mfa_token }`
+     * instead of tokens; no session is stored — check `isLoggedIn()`.
+     */
     login(email: string, password: string): Promise<TokenResponse>;
     signup(args: {
         email: string;
@@ -51,6 +66,10 @@ export declare class CpAuthClient {
      * the blacklist (Toss / Coupang / less common banks / Discord on
      * older builds / etc.). Default off to avoid false positives on
      * fringe-but-legitimate browsers.
+     *
+     * @deprecated cp-auth no longer serves `/auth/oauth/url`, so every call
+     * that passes the gate rejects with 404. Use the hosted OpenID Connect
+     * flow instead — see "Social login" in the README.
      */
     startOAuth(provider: OAuthProvider, redirectPathOrOpts?: string | {
         redirectPath?: string;
@@ -68,8 +87,6 @@ export declare class CpAuthClient {
     }>;
     /** Convenience for forcing an Android-in-app caller out to Chrome. */
     buildChromeIntent(href?: string): string;
-    private post;
-    private toError;
 }
 export { CpAuthApiError };
 //# sourceMappingURL=client.d.ts.map

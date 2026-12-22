@@ -7,9 +7,8 @@ export type CpAuthConfig = {
    */
   authUrl: string;
   /**
-   * Where to land users after they click the email-reset / email-confirm
-   * links Supabase sends. Must be on YOUR product's domain — cp-auth
-   * forwards Supabase here with token in the query string.
+   * Origin of YOUR product, prefixed to the redirect path of an OAuth login.
+   * Defaults to the current page's origin.
    * e.g. https://your-product.example.com  (web)  or  com.yourproduct.app://callback  (RN deep link)
    */
   productOrigin?: string;

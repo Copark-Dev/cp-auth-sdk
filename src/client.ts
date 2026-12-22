@@ -12,8 +12,18 @@ import type {
 } from "./types.js";
 import { createStorage, type TokenStorage } from "./storage.js";
 import { detectInAppBrowser, buildChromeIntentUrl } from "./in-app-browser.js";
+import { CpAuthHttp, trimTrailingSlash } from "./http.js";
 
 const REFRESH_SKEW_MS = 60_000; // refresh 1 min before expiry
+
+// Answers that mean "this refresh token is dead". Anything else (offline,
+// timeout, 429, 5xx, a proxy's error page) is temporary and keeps the session.
+const REFRESH_REJECTED_STATUSES = [400, 401, 403, 422];
+
+/** cp-auth wraps the profile as `{ user, license, services }`. */
+type MeEnvelope = {
+  user: Omit<CpAuthUser, "app_metadata" | "user_metadata">;
+};
 
 class CpAuthApiError extends Error {
   status: number;
@@ -25,17 +35,28 @@ class CpAuthApiError extends Error {
   }
 }
 
+function isRefreshRejected(e: unknown): boolean {
+  return (
+    e instanceof CpAuthApiError && REFRESH_REJECTED_STATUSES.includes(e.status)
+  );
+}
+
 export class CpAuthClient {
-  private readonly authUrl: string;
+  private readonly http: CpAuthHttp;
   private readonly productOrigin: string;
   private readonly storage: TokenStorage;
-  private refreshInflight: Promise<TokenResponse | null> | null = null;
+  private refreshInflight: Promise<string | null> | null = null;
 
   constructor(config: CpAuthConfig) {
-    this.authUrl = config.authUrl.replace(/\/$/, "");
+    this.http = new CpAuthHttp(
+      trimTrailingSlash(config.authUrl),
+      (input, init) => fetch(input, init),
+      (status, detail) => new CpAuthApiError(status, detail),
+    );
+    // React Native has `window` but no `window.location`.
     this.productOrigin =
       config.productOrigin ??
-      (typeof window !== "undefined" ? window.location.origin : "");
+      (typeof window !== "undefined" ? (window.location?.origin ?? "") : "");
     this.storage = createStorage(config.storage ?? "localStorage");
   }
 
@@ -59,39 +80,66 @@ export class CpAuthClient {
     if (!t) return null;
     if (exp && Date.now() < exp - REFRESH_SKEW_MS) return t;
     const refreshed = await this.refresh();
-    return refreshed?.access_token ?? null;
+    if (refreshed) return refreshed;
+    // Not refreshed, but the stored session may still be usable: a temporary
+    // failure inside the skew window, or a login / another tab that got there first.
+    return this.isLoggedIn() ? this.storage.getAccess() : null;
   }
 
-  private async refresh(): Promise<TokenResponse | null> {
+  private refresh(): Promise<string | null> {
     // Coalesce concurrent refresh attempts to avoid burning the refresh token.
     if (this.refreshInflight) return this.refreshInflight;
     const rt = this.storage.getRefresh();
-    if (!rt) return null;
-    this.refreshInflight = (async () => {
-      try {
-        const tr = await this.post<TokenResponse>("/auth/refresh", {
-          refresh_token: rt,
-        });
-        this.storage.set(tr.access_token, tr.refresh_token, tr.expires_in);
-        return tr;
-      } catch {
-        this.storage.clear();
-        return null;
-      } finally {
-        this.refreshInflight = null;
-      }
-    })();
+    if (!rt) return Promise.resolve(null);
+    this.refreshInflight = this.rotate(rt).finally(() => {
+      this.refreshInflight = null;
+    });
     return this.refreshInflight;
+  }
+
+  /**
+   * The stored refresh token is compared again after the request: a logout, a
+   * new login or another tab may have replaced the session meanwhile, and the
+   * replacement must survive whatever this request answers.
+   */
+  private async rotate(rt: string): Promise<string | null> {
+    let tr: TokenResponse;
+    try {
+      tr = await this.http.post<TokenResponse>("/auth/refresh", {
+        refresh_token: rt,
+      });
+    } catch (e) {
+      if (isRefreshRejected(e) && this.storage.getRefresh() === rt)
+        this.storage.clear();
+      return null;
+    }
+    if (!tr.access_token || this.storage.getRefresh() !== rt) return null;
+    this.storage.set(tr.access_token, tr.refresh_token ?? rt, tr.expires_in);
+    return tr.access_token;
+  }
+
+  /**
+   * A second-factor challenge answers 200 without tokens. The earlier session
+   * is dropped too, so the client cannot keep acting as the previous account.
+   */
+  private startSession(tr: TokenResponse): void {
+    if (tr.access_token)
+      this.storage.set(tr.access_token, tr.refresh_token, tr.expires_in);
+    else this.storage.clear();
   }
 
   // ─── Auth flows ────────────────────────────────────────────────────
 
+  /**
+   * Accounts with a second factor resolve to `{ mfa_required, mfa_token }`
+   * instead of tokens; no session is stored — check `isLoggedIn()`.
+   */
   async login(email: string, password: string): Promise<TokenResponse> {
-    const tr = await this.post<TokenResponse>("/auth/login", {
+    const tr = await this.http.post<TokenResponse>("/auth/login", {
       email,
       password,
     });
-    this.storage.set(tr.access_token, tr.refresh_token, tr.expires_in);
+    this.startSession(tr);
     return tr;
   }
 
@@ -102,7 +150,7 @@ export class CpAuthClient {
     phone_consent: boolean;
     nickname?: string;
   }): Promise<SignupResult> {
-    const raw = await this.post<{
+    const raw = await this.http.post<{
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
@@ -132,13 +180,10 @@ export class CpAuthClient {
 
   async logout(): Promise<void> {
     try {
-      const t = this.storage.getAccess();
-      if (t) {
-        await fetch(`${this.authUrl}/auth/logout`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${t}` },
-        });
-      }
+      // cp-auth revokes the session only for a live token, so refresh first:
+      // otherwise the refresh token would outlive the logout on the server.
+      const t = await this.ensureAccessToken();
+      if (t) await this.http.logout(t);
     } finally {
       this.storage.clear();
     }
@@ -147,22 +192,23 @@ export class CpAuthClient {
   async getMe(): Promise<CpAuthUser> {
     const t = await this.ensureAccessToken();
     if (!t) throw new CpAuthApiError(401, "Not authenticated");
-    const r = await fetch(`${this.authUrl}/auth/me`, {
-      headers: { Authorization: `Bearer ${t}` },
-    });
-    if (!r.ok) throw await this.toError(r);
-    return r.json() as Promise<CpAuthUser>;
+    const body = await this.http.getAuthorized<CpAuthUser | MeEnvelope>(
+      "/auth/me",
+      t,
+    );
+    if (!("user" in body)) return body;
+    return { app_metadata: {}, user_metadata: {}, ...body, ...body.user };
   }
 
   async requestPasswordReset(email: string): Promise<void> {
-    await this.post("/auth/password/reset", { email });
+    await this.http.post("/auth/password/reset", { email });
   }
 
   async confirmPasswordReset(
     token: string,
     newPassword: string,
   ): Promise<void> {
-    await this.post("/auth/password/reset/confirm", {
+    await this.http.post("/auth/password/reset/confirm", {
       token,
       new_password: newPassword,
     });
@@ -172,11 +218,11 @@ export class CpAuthClient {
     token: string,
     type: string = "signup",
   ): Promise<TokenResponse> {
-    const tr = await this.post<TokenResponse>("/auth/email-verify", {
+    const tr = await this.http.post<TokenResponse>("/auth/email-verify", {
       token,
       type,
     });
-    this.storage.set(tr.access_token, tr.refresh_token, tr.expires_in);
+    this.startSession(tr);
     return tr;
   }
 
@@ -204,6 +250,10 @@ export class CpAuthClient {
    * the blacklist (Toss / Coupang / less common banks / Discord on
    * older builds / etc.). Default off to avoid false positives on
    * fringe-but-legitimate browsers.
+   *
+   * @deprecated cp-auth no longer serves `/auth/oauth/url`, so every call
+   * that passes the gate rejects with 404. Use the hosted OpenID Connect
+   * flow instead — see "Social login" in the README.
    */
   async startOAuth(
     provider: OAuthProvider,
@@ -246,13 +296,11 @@ export class CpAuthClient {
     }
 
     const callbackUrl = `${this.productOrigin}${redirectPath}`;
-    const r = await fetch(
-      `${this.authUrl}/auth/oauth/url?provider=${provider}&redirect_url=${encodeURIComponent(callbackUrl)}`,
+    const { url } = await this.http.requestJson<{ url: string }>(
+      `/auth/oauth/url?provider=${provider}&redirect_url=${encodeURIComponent(callbackUrl)}`,
       { method: "POST" },
     );
-    if (!r.ok) throw await this.toError(r);
-    const data = (await r.json()) as { url: string };
-    return { blocked: false, url: data.url };
+    return { blocked: false, url };
   }
 
   /** Convenience for forcing an Android-in-app caller out to Chrome. */
@@ -265,29 +313,6 @@ export class CpAuthClient {
       );
     }
     return buildChromeIntentUrl(resolved);
-  }
-
-  // ─── Internals ─────────────────────────────────────────────────────
-
-  private async post<T>(path: string, body: unknown): Promise<T> {
-    const r = await fetch(`${this.authUrl}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!r.ok) throw await this.toError(r);
-    return (await r.json()) as T;
-  }
-
-  private async toError(r: Response): Promise<CpAuthApiError> {
-    let detail = r.statusText;
-    try {
-      const j = (await r.json()) as { detail?: string };
-      if (typeof j.detail === "string") detail = j.detail;
-    } catch {
-      /* ignore non-JSON bodies */
-    }
-    return new CpAuthApiError(r.status, detail);
   }
 }
 
