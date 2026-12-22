@@ -1,9 +1,11 @@
+"use client";
+
 // Drop-in modal for in-app browser users. Default export is unstyled with
 // minimal inline CSS so it works without a design system — products are
 // expected to fork / theme it. The behavior (Chrome intent on Android,
 // clipboard fallback on iOS, close-anyway) is the load-bearing part.
 
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import {
   buildChromeIntentUrl,
   type InAppBrowserInfo,
@@ -101,7 +103,40 @@ const styles: Record<string, CSSProperties> = {
     lineHeight: 1.5,
     margin: "10px 0 16px",
   },
+  address: {
+    fontSize: 12,
+    color: "#fafafa",
+    lineHeight: 1.5,
+    margin: "10px 0 16px",
+    wordBreak: "break-all",
+    userSelect: "all",
+    WebkitUserSelect: "all",
+  },
 };
+
+const COPIED_LABEL_MS = 2200;
+
+/** In-app webviews often deny the clipboard API; execCommand still works there. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "absolute";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
+}
 
 export function InAppBrowserModal({
   info,
@@ -109,7 +144,9 @@ export function InAppBrowserModal({
   targetUrl,
   copy,
 }: InAppBrowserModalProps) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
+    "idle",
+  );
   const url =
     targetUrl ?? (typeof window !== "undefined" ? window.location.href : "");
   const c = { ...defaultCopy, ...copy };
@@ -119,23 +156,14 @@ export function InAppBrowserModal({
   };
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = url;
-      ta.style.position = "absolute";
-      ta.style.left = "-9999px";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand("copy");
-      } catch {}
-      document.body.removeChild(ta);
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2200);
+    setCopyState((await copyText(url)) ? "copied" : "failed");
   };
+
+  useEffect(() => {
+    if (copyState !== "copied") return;
+    const timer = setTimeout(() => setCopyState("idle"), COPIED_LABEL_MS);
+    return () => clearTimeout(timer);
+  }, [copyState]);
 
   return (
     <div
@@ -161,8 +189,9 @@ export function InAppBrowserModal({
           style={info.isAndroid ? styles.btnSecondary : styles.btnPrimary}
           onClick={handleCopy}
         >
-          {copied ? c.copied : c.copyUrl}
+          {copyState === "copied" ? c.copied : c.copyUrl}
         </button>
+        {copyState === "failed" && <p style={styles.address}>{url}</p>}
         {info.isIOS && <p style={styles.hint}>{c.iosHint}</p>}
         <button type="button" style={styles.btnGhost} onClick={onClose}>
           {c.close}

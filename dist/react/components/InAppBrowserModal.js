@@ -1,9 +1,10 @@
+"use client";
 import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
 // Drop-in modal for in-app browser users. Default export is unstyled with
 // minimal inline CSS so it works without a design system — products are
 // expected to fork / theme it. The behavior (Chrome intent on Android,
 // clipboard fallback on iOS, close-anyway) is the load-bearing part.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { buildChromeIntentUrl, } from "../../in-app-browser.js";
 const defaultCopy = {
     title: (app) => app ? `${app} 앱 안에서 열려있어요` : "앱 안에서 열려있어요",
@@ -78,34 +79,57 @@ const styles = {
         lineHeight: 1.5,
         margin: "10px 0 16px",
     },
+    address: {
+        fontSize: 12,
+        color: "#fafafa",
+        lineHeight: 1.5,
+        margin: "10px 0 16px",
+        wordBreak: "break-all",
+        userSelect: "all",
+        WebkitUserSelect: "all",
+    },
 };
+const COPIED_LABEL_MS = 2200;
+/** In-app webviews often deny the clipboard API; execCommand still works there. */
+async function copyText(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    }
+    catch {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "absolute";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+            return document.execCommand("copy");
+        }
+        catch {
+            return false;
+        }
+        finally {
+            document.body.removeChild(ta);
+        }
+    }
+}
 export function InAppBrowserModal({ info, onClose, targetUrl, copy, }) {
-    const [copied, setCopied] = useState(false);
+    const [copyState, setCopyState] = useState("idle");
     const url = targetUrl ?? (typeof window !== "undefined" ? window.location.href : "");
     const c = { ...defaultCopy, ...copy };
     const handleChrome = () => {
         window.location.href = buildChromeIntentUrl(url);
     };
     const handleCopy = async () => {
-        try {
-            await navigator.clipboard.writeText(url);
-        }
-        catch {
-            const ta = document.createElement("textarea");
-            ta.value = url;
-            ta.style.position = "absolute";
-            ta.style.left = "-9999px";
-            document.body.appendChild(ta);
-            ta.select();
-            try {
-                document.execCommand("copy");
-            }
-            catch { }
-            document.body.removeChild(ta);
-        }
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2200);
+        setCopyState((await copyText(url)) ? "copied" : "failed");
     };
-    return (_jsx("div", { style: styles.overlay, role: "dialog", "aria-modal": "true", onClick: onClose, children: _jsxs("div", { style: styles.card, onClick: (e) => e.stopPropagation(), children: [_jsx("h2", { style: styles.title, children: c.title(info.appName ?? "") }), _jsx("p", { style: styles.desc, children: c.desc }), info.isAndroid && (_jsx("button", { type: "button", style: styles.btnPrimary, onClick: handleChrome, children: c.openChrome })), _jsx("button", { type: "button", style: info.isAndroid ? styles.btnSecondary : styles.btnPrimary, onClick: handleCopy, children: copied ? c.copied : c.copyUrl }), info.isIOS && _jsx("p", { style: styles.hint, children: c.iosHint }), _jsx("button", { type: "button", style: styles.btnGhost, onClick: onClose, children: c.close })] }) }));
+    useEffect(() => {
+        if (copyState !== "copied")
+            return;
+        const timer = setTimeout(() => setCopyState("idle"), COPIED_LABEL_MS);
+        return () => clearTimeout(timer);
+    }, [copyState]);
+    return (_jsx("div", { style: styles.overlay, role: "dialog", "aria-modal": "true", onClick: onClose, children: _jsxs("div", { style: styles.card, onClick: (e) => e.stopPropagation(), children: [_jsx("h2", { style: styles.title, children: c.title(info.appName ?? "") }), _jsx("p", { style: styles.desc, children: c.desc }), info.isAndroid && (_jsx("button", { type: "button", style: styles.btnPrimary, onClick: handleChrome, children: c.openChrome })), _jsx("button", { type: "button", style: info.isAndroid ? styles.btnSecondary : styles.btnPrimary, onClick: handleCopy, children: copyState === "copied" ? c.copied : c.copyUrl }), copyState === "failed" && _jsx("p", { style: styles.address, children: url }), info.isIOS && _jsx("p", { style: styles.hint, children: c.iosHint }), _jsx("button", { type: "button", style: styles.btnGhost, onClick: onClose, children: c.close })] }) }));
 }
 //# sourceMappingURL=InAppBrowserModal.js.map

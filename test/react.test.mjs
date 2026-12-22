@@ -107,3 +107,49 @@ test("InAppBrowserModal copies the address and resets its label", async (t) => {
   await act(async () => t.mock.timers.tick(2200));
   assert.equal(label(buttons(root)[0]), "주소 복사하기");
 });
+
+test("InAppBrowserModal shows the address instead of claiming a failed copy worked", async (t) => {
+  const area = { style: {}, select() {} };
+  stubGlobals(t, {
+    window: fakeWindow(),
+    navigator: { clipboard: { writeText: async () => { throw new Error("denied"); } } },
+    document: { createElement: () => area, body: { appendChild() {}, removeChild() {} }, execCommand: () => false },
+  });
+  const root = await render(t, h(InAppBrowserModal, { info: detectInAppBrowser(UA.iosKakao), onClose() {} }));
+  await click(buttons(root)[0]);
+  assert.equal(label(buttons(root)[0]), "주소 복사하기");
+  assert.ok(root.root.findAllByType("p").some((p) => p.children.join("") === "https://product.example.test/login?next=1"));
+});
+
+test("InAppBrowserModal falls back to execCommand", async (t) => {
+  const area = { style: {}, select() {} };
+  stubGlobals(t, {
+    window: fakeWindow(),
+    navigator: {},
+    document: { createElement: () => area, body: { appendChild() {}, removeChild() {} }, execCommand: () => true },
+  });
+  const root = await render(t, h(InAppBrowserModal, { info: detectInAppBrowser(UA.iosKakao), onClose() {} }));
+  await click(buttons(root)[0]);
+  assert.equal(area.value, "https://product.example.test/login?next=1");
+  assert.equal(label(buttons(root)[0]), "복사 완료 — Safari에 붙여넣어 주세요");
+});
+
+test("closing the modal cancels its pending label reset", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const clear = t.mock.method(globalThis, "clearTimeout");
+  stubGlobals(t, { window: fakeWindow(), navigator: { clipboard: { writeText: async () => undefined } } });
+  let root;
+  await act(async () => { root = create(h(InAppBrowserModal, { info: detectInAppBrowser(UA.iosKakao), onClose() {} })); });
+  await click(buttons(root)[0]);
+  const before = clear.mock.callCount();
+  await act(async () => root.unmount());
+  assert.ok(clear.mock.callCount() > before);
+});
+
+test("both React modules are marked as client components", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const file of ["CpAuthProvider.js", "components/InAppBrowserModal.js"]) {
+    const source = await readFile(new URL(`../dist/react/${file}`, import.meta.url), "utf8");
+    assert.match(source.replace(/^\s*\/\/.*$/gm, "").trimStart(), /^"use client";/, file);
+  }
+});
