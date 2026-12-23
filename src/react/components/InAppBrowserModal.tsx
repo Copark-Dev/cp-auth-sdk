@@ -30,7 +30,7 @@ export type InAppBrowserModalProps = {
 
 const defaultCopy = {
   title: (app: string) =>
-    app ? `${app} 앱 안에서 열려있어요` : "앱 안에서 열려있어요",
+    app ? `${app} 앱 안에서 열려 있습니다` : "앱 안에서 열려 있습니다",
   desc: "Google·Apple 로그인은 보안 정책상 일부 앱의 내장 브라우저에서 차단됩니다. 외부 브라우저로 열거나 다른 로그인 방법을 이용해주세요.",
   openChrome: "Chrome으로 열기",
   copyUrl: "주소 복사하기",

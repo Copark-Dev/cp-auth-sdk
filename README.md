@@ -21,7 +21,7 @@ This SDK gives products everything they need to plug into that model without re-
 ## Install
 
 ```bash
-npm i git+https://github.com/Copark-Dev/cp-auth-sdk.git#v0.6.1
+npm i git+https://github.com/Copark-Dev/cp-auth-sdk.git#v0.6.2
 # peer deps:
 npm i jose           # required only if you use /jwt subexport (backend)
 npm i react          # required only if you use /react subexport

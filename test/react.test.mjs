@@ -72,7 +72,7 @@ test("useCpAuth outside the provider throws", async (t) => {
 
 test("InAppBrowserModal renders without a window", async (t) => {
   const root = await render(t, h(InAppBrowserModal, { info: detectInAppBrowser(UA.iosKakao), onClose() {} }));
-  assert.equal(root.root.findByType("h2").children.join(""), "KakaoTalk 앱 안에서 열려있어요");
+  assert.equal(root.root.findByType("h2").children.join(""), "KakaoTalk 앱 안에서 열려 있습니다");
 });
 
 test("InAppBrowserModal offers Chrome on Android and honours copy overrides", async (t) => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 - 2026-12-23
+
+### Changed
+
+- `InAppBrowserModal`: the default Korean title uses the formal style (`앱 안에서 열려 있습니다`). Text passed through `copy` is unaffected.
+
 ## 0.6.1 - 2026-12-22
 
 Public functions and types are unchanged. Behaviour that differs from 0.6.0:

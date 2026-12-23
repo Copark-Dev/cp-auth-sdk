@@ -3,7 +3,7 @@
 //   1. Blacklist (PATTERNS): named apps that Google's OAuth policy blocks.
 //      Captures the popular global + Korean apps that account for ~99% of
 //      real user traffic. Each pattern returns the human-readable app name
-//      so callers can show e.g. "Threads 앱 안에서 열려있어요".
+//      so callers can show e.g. "Threads 앱 안에서 열려 있습니다".
 //
 //   2. Whitelist (looksLikeNormalBrowser): conservative match of known-clean
 //      mobile browsers (iOS Safari, Chrome Mobile, Samsung Internet, Firefox,
